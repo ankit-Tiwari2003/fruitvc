@@ -1,4 +1,5 @@
 import { MicMeter } from "./MicMeter";
+import { useWakeLock } from "../hooks/useWakeLock";
 import type { AudioInputDevice } from "../hooks/useAudioInputs";
 
 export interface SettingsPanelProps {
@@ -25,6 +26,7 @@ export function SettingsPanel({
   onVolumeChange,
 }: SettingsPanelProps) {
   const activeListed = devices.some((d) => d.deviceId === activeDeviceId);
+  const wake = useWakeLock();
   return (
     <section className="panel">
       <h3>Settings</h3>
@@ -61,6 +63,25 @@ export function SettingsPanel({
         <input type="checkbox" checked={pushToTalk} onChange={(e) => onPushToTalkChange(e.target.checked)} />
         <span>Push to talk (hold Space)</span>
       </label>
+
+      <div className="setting setting--col">
+        <label className="setting">
+          <input
+            type="checkbox"
+            checked={wake.wanted}
+            disabled={!wake.supported}
+            onChange={(e) => wake.setWanted(e.target.checked)}
+          />
+          <span>Keep screen on</span>
+        </label>
+        <p className="muted small">
+          {!wake.supported
+            ? "This browser can't keep the screen awake."
+            : wake.wanted && wake.active
+              ? "Screen stays on while FruitVC is open on screen."
+              : "Only works while FruitVC is on screen — locking the phone or switching apps still ends it."}
+        </p>
+      </div>
 
       <label className="setting setting--col">
         <span>Volume · {Math.round(volume * 100)}%</span>

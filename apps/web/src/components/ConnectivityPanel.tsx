@@ -26,6 +26,8 @@ export function ConnectivityPanel({
   relayTestMode: boolean;
 }) {
   const { text, cls } = LABEL[relay.status];
+  const offByAdmin = relay.detail === "relay_disabled_by_admin";
+  const hint = offByAdmin ? "The relay is switched off by the app's admin, so only direct connections will work." : HINT[relay.status];
   return (
     <section className="panel">
       <h3>Connectivity</h3>
@@ -41,8 +43,8 @@ export function ConnectivityPanel({
         />
         {relayTestMode && <StatRow label="Mode" value="Relay-only test" />}
       </div>
-      {HINT[relay.status] && <p className="muted small">{HINT[relay.status]}</p>}
-      {relay.detail && <p className="muted small">Detail: {relay.detail}</p>}
+      {hint && <p className="muted small">{hint}</p>}
+      {relay.detail && !offByAdmin && <p className="muted small">Detail: {relay.detail}</p>}
     </section>
   );
 }

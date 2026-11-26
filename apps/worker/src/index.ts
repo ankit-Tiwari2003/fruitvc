@@ -2,7 +2,9 @@ import { RoomDurableObject } from "./Room";
 import { generateRoomCode, isValidRoomCode, jsonResponse } from "./utils";
 import { configuredProviders, fetchCredentialsForProvider, type TurnEnv } from "./turn";
 import { selectAvailableProvider, recordProviderUsage } from "./usage";
+import { getFlags, handleAdminRequest } from "./admin";
 import type { UsageReport } from "../../../packages/shared/src/protocol";
+import type { AdminFlags } from "./adminFlags";
 
 export { RoomDurableObject };
 
@@ -11,6 +13,7 @@ export interface Env extends TurnEnv {
   ALLOWED_ORIGIN: string; // set via wrangler.jsonc vars, e.g. "https://fruitvc.pages.dev"
   RATE_LIMIT: KVNamespace; // simple token-bucket-ish counters for abuse prevention, also used for TURN usage tracking
   JOIN_RATE_LIMIT?: string; // optional override of the per-IP create/join limit (used by tests)
+  ADMIN_PASSWORD?: string; // admin page password (Worker secret); the admin API is off without it
 }
 
 const MAX_ROOM_CREATE_ATTEMPTS = 5; // collision retries before giving up
@@ -18,6 +21,11 @@ const JOIN_RATE_LIMIT_PER_MINUTE = 20; // per IP, matches spec section 38
 
 function joinRateLimit(env: Env): number {
   return Number(env.JOIN_RATE_LIMIT) || JOIN_RATE_LIMIT_PER_MINUTE;
+}
+
+/** 503 telling the client the app (or room creation) is switched off, with the admin's message. */
+function closedResponse(env: Env, flags: AdminFlags, code: "app_disabled" | "new_rooms_disabled"): Response {
+  return cors(env, jsonResponse({ error: code, message: flags.message }, { status: 503 }));
 }
 
 function getClientIp(request: Request): string {
@@ -50,7 +58,7 @@ function cors(env: Env, response: Response): Response {
   const headers = new Headers(response.headers);
   headers.set("Access-Control-Allow-Origin", env.ALLOWED_ORIGIN);
   headers.set("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
-  headers.set("Access-Control-Allow-Headers", "Content-Type");
+  headers.set("Access-Control-Allow-Headers", "Content-Type, Authorization");
   return new Response(response.body, { status: response.status, headers });
 }
 
@@ -66,8 +74,22 @@ export default {
       return jsonResponse({ error: "forbidden_origin" }, { status: 403 });
     }
 
+    // GET /api/status — public: is the app open? (lets the UI show a closed message up front)
+    if (url.pathname === "/api/status" && request.method === "GET") {
+      const f = await getFlags(env.RATE_LIMIT);
+      return cors(env, jsonResponse({ open: f.enabled, allowNewRooms: f.enabled && f.allowNewRooms, message: f.message }));
+    }
+
+    // /api/admin/* — password-protected control endpoints (see admin.ts)
+    if (url.pathname.startsWith("/api/admin/")) {
+      return cors(env, await handleAdminRequest(request, env, getClientIp(request), url.pathname));
+    }
+
     // POST /api/rooms — create a new room, retrying on code collision.
     if (url.pathname === "/api/rooms" && request.method === "POST") {
+      const flags = await getFlags(env.RATE_LIMIT);
+      if (!flags.enabled) return closedResponse(env, flags, "app_disabled");
+      if (!flags.allowNewRooms) return closedResponse(env, flags, "new_rooms_disabled");
       const ip = getClientIp(request);
       if (await isRateLimited(env, `create:${ip}`, joinRateLimit(env))) {
         return cors(env, jsonResponse({ error: "rate_limited" }, { status: 429 }));
@@ -108,6 +130,8 @@ export default {
         return cors(env, jsonResponse({ error: "invalid_room_code" }, { status: 400 }));
       }
       const ip = getClientIp(request);
+      const joinFlags = await getFlags(env.RATE_LIMIT);
+      if (!joinFlags.enabled) return closedResponse(env, joinFlags, "app_disabled");
       if (await isRateLimited(env, `join:${ip}`, joinRateLimit(env))) {
         return cors(env, jsonResponse({ error: "rate_limited" }, { status: 429 }));
       }
@@ -128,6 +152,8 @@ export default {
       if (request.headers.get("Upgrade") !== "websocket") {
         return jsonResponse({ error: "expected_websocket" }, { status: 426 });
       }
+      const wsFlags = await getFlags(env.RATE_LIMIT);
+      if (!wsFlags.enabled) return closedResponse(env, wsFlags, "app_disabled");
       const roomId = wsMatch[1];
       if (!isValidRoomCode(roomId)) {
         return jsonResponse({ error: "invalid_room_code" }, { status: 400 });
@@ -144,6 +170,9 @@ export default {
     // provider is capped out, rather than erroring — a degraded call
     // (direct P2P only) is better than no call.
     if (url.pathname === "/api/turn-credentials" && request.method === "GET") {
+      const relayFlags = await getFlags(env.RATE_LIMIT);
+      if (!relayFlags.enabled) return cors(env, jsonResponse({ provider: "none", reason: "app_disabled" }));
+      if (!relayFlags.allowRelay) return cors(env, jsonResponse({ provider: "none", reason: "relay_disabled_by_admin" }));
       const providers = configuredProviders(env);
       const chosen = await selectAvailableProvider(env.RATE_LIMIT, providers, env);
 

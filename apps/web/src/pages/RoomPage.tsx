@@ -56,7 +56,9 @@ export function RoomPage() {
       })
       .catch((err) => {
         if (cancelled) return;
-        if (err instanceof ApiError && err.status === 404) setFatalError("This room doesn't exist or has ended.");
+        if (err instanceof ApiError && err.code === "app_disabled") {
+          setFatalError(err.detail ? `FruitVC is closed right now: ${err.detail}` : "FruitVC is closed right now.");
+        } else if (err instanceof ApiError && err.status === 404) setFatalError("This room doesn't exist or has ended.");
         else if (err instanceof ApiError && err.status === 403) setFatalError("This room is full.");
         else scheduleRejoin(); // network trouble: keep trying
       });

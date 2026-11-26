@@ -23,7 +23,7 @@ export function getWsBaseUrl(): string {
 }
 
 export class ApiError extends Error {
-  constructor(public status: number, public code: string) {
+  constructor(public status: number, public code: string, public detail?: string) {
     super(`API error ${status}: ${code}`);
   }
 }
@@ -31,7 +31,8 @@ export class ApiError extends Error {
 async function handleJson<T>(res: Response): Promise<T> {
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
-    throw new ApiError(res.status, (data as { error?: string }).error ?? "unknown_error");
+    const body = data as { error?: string; message?: string };
+    throw new ApiError(res.status, body.error ?? "unknown_error", body.message || undefined);
   }
   return data as T;
 }
@@ -69,4 +70,17 @@ export async function joinRoom(roomId: string, name?: string): Promise<JoinRoomR
     body: JSON.stringify(name ? { name } : {}),
   });
   return handleJson<JoinRoomResponse>(res);
+}
+
+export interface AppStatus {
+  /** False = the admin has closed the app. */
+  open: boolean;
+  /** False = creating rooms is paused (joining existing rooms may still work). */
+  allowNewRooms: boolean;
+  message: string;
+}
+
+export async function getStatus(): Promise<AppStatus> {
+  const res = await fetch(`${getApiBaseUrl()}/api/status`);
+  return handleJson<AppStatus>(res);
 }

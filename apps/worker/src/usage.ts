@@ -86,3 +86,8 @@ export async function selectAvailableProvider(
   }
   return null;
 }
+
+/** Clears this month's counter for a provider (admin page: "reset usage"). */
+export async function resetProviderUsage(kv: KVNamespace, provider: TurnProviderId): Promise<void> {
+  await kv.delete(monthKey(provider));
+}

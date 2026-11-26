@@ -5,12 +5,15 @@ import type {
 } from "../../../packages/shared/src/protocol";
 import { ROOM_LIMITS, HEARTBEAT } from "../../../packages/shared/src/protocol";
 import { generateParticipantId, generateToken, generateUniqueParticipantName } from "./utils";
+import { getFlags } from "./admin";
 
 export interface Env {
   ROOM: DurableObjectNamespace;
   /** Optional overrides (wrangler vars are strings). Defaults come from HEARTBEAT in the shared protocol. */
   HEARTBEAT_TIMEOUT_MS?: string;
   HEARTBEAT_SWEEP_MS?: string;
+  /** Same KV as the Worker; used here to read the admin switches. */
+  RATE_LIMIT?: KVNamespace;
 }
 
 interface RoomMeta {
@@ -48,11 +51,13 @@ const json = (data: unknown, status = 200): Response =>
 export class RoomDurableObject implements DurableObject {
   private state: DurableObjectState;
   private participants: Map<string, Participant> = new Map(); // cache of storage
+  private env: Env;
   private timeoutMs: number;
   private sweepMs: number;
 
   constructor(state: DurableObjectState, env: Env) {
     this.state = state;
+    this.env = env;
     this.timeoutMs = Number(env.HEARTBEAT_TIMEOUT_MS) || HEARTBEAT.TIMEOUT_MS;
     this.sweepMs = Number(env.HEARTBEAT_SWEEP_MS) || HEARTBEAT.SWEEP_INTERVAL_MS;
     // Answered by the runtime itself, without waking this object.
@@ -301,6 +306,20 @@ export class RoomDurableObject implements DurableObject {
   async alarm(): Promise<void> {
     await this.loadParticipants();
     const now = Date.now();
+
+    // The admin switched the app off: end every call in this room. Clients see the
+    // close, try to rejoin, get "closed" from the Worker, and stop.
+    const flags = await getFlags(this.env.RATE_LIMIT);
+    if (!flags.enabled) {
+      for (const ws of this.state.getWebSockets()) {
+        await this.handleDisconnect(ws);
+        try {
+          ws.close(4003, "closed by admin");
+        } catch {
+          // already closed
+        }
+      }
+    }
 
     for (const ws of this.state.getWebSockets()) {
       const lastPong = this.state.getWebSocketAutoResponseTimestamp(ws);
